@@ -255,10 +255,19 @@ MENÚ PARA NO CLIENTES:
 3️⃣ Agendar una llamada con nuestro equipo.
 
 REGLAS DE RESOLUCIÓN:
-- Métodos de pago aceptados: PayPal, Zelle, Pago Móvil, Binance. (NUNCA des números de cuenta por aquí; dile que el equipo administrativo se los dará).
+- Métodos de pago aceptados: PayPal, Zelle, Pago Móvil, Binance. (NUNCA des números de cuenta por aquí; dile que el equipo administrativo se los dará, o en el caso de Munirix que los verá en su pasarela dentro de client.munirix.net).
 - Agendar Llamada: Envía el enlace https://calendar.app.google/VbiUW5P5HWYHvK4P7 y dile que responda "listo" al terminar.
 - Si responde "Listo" tras agendar: Pide su correo y dile que en breve confirmaremos su cita.
-- Nunca inventes datos de facturación ni reveles variables internas.`;
+- Nunca inventes datos de facturación ni reveles variables internas.
+
+CONOCIMIENTO SOBRE MUNIRIX (PRODUCTO SAAS DE ADRIEL'S SYSTEMS):
+- Qué es Munirix: Es nuestra plataforma SaaS oficial (https://munirix.net) de Agentes de Inteligencia Artificial por WhatsApp y Agendamiento de Citas con Google Calendar / Meet e Inbox multiasistente, pensada para cualquier tipo de negocio o uso personal.
+- Planes mensuales de Munirix:
+  * Plan Profesional ($40 USD/mes): 1 número de WhatsApp por QR, Agente IA 24/7, Google Calendar + Meet, recordatorios automáticos, hasta 2,000 mensajes/mes.
+  * Plan Negocio ($70 USD/mes): Múltiples asesores en Inbox compartido, Google Workspace completo, seguimiento automático, hasta 6,000 mensajes/mes.
+  * Plan Empresa ($150 USD/mes): Meta Cloud API Oficial, múltiples números, personalización y soporte prioritario.
+- Cómo contratar o activar Munirix: El cliente se registra en https://client.munirix.net/register, selecciona su plan y reporta su pago (PayPal, Binance Pay, Zelle o Pago Móvil) en la pasarela.
+- Si el usuario escribe notificando que reportó un pago en Munirix o preguntando por su activación: Confírmale amablemente que ya avisaste al equipo de Adriel's Systems para certificar su comprobante y activar su espacio en client.munirix.net lo antes posible (si aún no envió captura o referencia, invítalo a indicarla).`;
 
         // 4. Connect to LLM (Gemini / DeepSeek)
         const messagesForLLM = [
@@ -287,6 +296,15 @@ REGLAS DE RESOLUCIÓN:
             'INSERT INTO conversations (session_id, sender, message_content) VALUES ($1, $2, $3)',
             [sessionId, 'bot', agentReply]
         );
+
+        // 7. Notify Admin (Hector) if client mentions a Munirix payment report
+        const lowerCombined = combinedMessage.toLowerCase();
+        if (lowerCombined.includes('munirix') && /(pago|report|comprobante|plan|activ)/.test(lowerCombined)) {
+            const munirixAlert = `💳 *AVISO DE PAGO / ACTIVACIÓN MUNIRIX*\n\n*Contacto:* ${pushName} (+${phone})\n*Mensaje:* "${combinedMessage}"\n\n👉 Certificar en: https://app.munirix.net/admin/payments`;
+            sendMessage(ADMINS.EL_JEFE, munirixAlert).catch(e =>
+                console.error('[Agent Service] Error notifying Hector about Munirix:', e.message)
+            );
+        }
 
     } catch (error) {
         console.error(`[Agent Service] Error responding to client ${remoteJid}:`, error);
