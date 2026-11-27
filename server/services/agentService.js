@@ -70,7 +70,7 @@ export const handleIncomingWebhook = async (req, res) => {
             isAudio = true;
             const messageId = key.id;
             console.log(`[Agent Service] Fetching audio base64 for message: ${messageId}`);
-            
+
             let base64Audio = data?.message?.audioMessage?.base64 || data?.message?.ptvMessage?.base64 || data?.base64;
             let mimeType = data?.message?.audioMessage?.mimetype || data?.message?.ptvMessage?.mimetype || 'audio/ogg';
 
@@ -88,7 +88,7 @@ export const handleIncomingWebhook = async (req, res) => {
                             headers: { 'apikey': EVOLUTION_API_KEY }
                         });
                         base64Audio = response.data?.base64 || response.data?.data?.base64;
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             }
 
@@ -96,7 +96,7 @@ export const handleIncomingWebhook = async (req, res) => {
                 console.log('[Agent Service] Sending audio to Gemini for transcription...');
                 const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
                 const prompt = `Transcribe exactamente el siguiente mensaje de voz al español sin agregar comentarios ni justificaciones. Escribe solo lo que escuches.`;
-                
+
                 const geminiPayload = {
                     contents: [
                         {
@@ -162,12 +162,12 @@ export const handleIncomingWebhook = async (req, res) => {
             clearTimeout(existing.timeout);
             existing.messages.push(messageText);
             if (isAudio) existing.isAudio = true;
-            
+
             // Set new timeout
             existing.timeout = setTimeout(() => {
                 triggerClientResponse(remoteJid, pushName);
             }, DEBOUNCE_TIME);
-            
+
             console.log(`[Agent Service] Appended text to buffer for ${remoteJid}. Buffer length: ${existing.messages.length}`);
         } else {
             const buffer = {
@@ -317,7 +317,7 @@ CONOCIMIENTO SOBRE MUNIRIX (PRODUCTO SAAS DE ADRIEL'S SYSTEMS):
 const processClientImage = async (remoteJid, messageId, pushName, data) => {
     try {
         console.log(`[Agent Service] Fetching media base64 for message: ${messageId}`);
-        
+
         let base64Data = data?.message?.imageMessage?.base64 || data?.base64;
         let mimeType = data?.message?.imageMessage?.mimetype || 'image/jpeg';
 
@@ -344,7 +344,7 @@ const processClientImage = async (remoteJid, messageId, pushName, data) => {
         }
 
         console.log('[Agent Service] Sending image to Gemini Vision API for payment verification...');
-        
+
         // 2. Query Gemini API
         const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
         const prompt = `Eres un asistente estricto de extracción de datos. Tu único trabajo es leer imágenes de comprobantes de pago, transferencias bancarias o recibos (Zelle, Pago Móvil, Banesco, BDV, Binance, etc.) y extraer su información textual.
@@ -387,7 +387,7 @@ Solo si la imagen es algo completamente ajeno a finanzas (como un paisaje, un me
 
         if (isPayment) {
             const phone = remoteJid.replace(/\D/g, '');
-            
+
             // Check if registered client
             const clientResult = await query('SELECT id, name FROM clients WHERE phone = $1 OR phone LIKE $2', [phone, `%${phone.substring(3)}%`]);
             const client = clientResult.rows[0];
@@ -400,7 +400,7 @@ Solo si la imagen es algo completamente ajeno a finanzas (como un paisaje, un me
             `, [client?.id || null, client?.name || pushName, phone, analysisText]);
 
             const approvalId = approvalInsert.rows[0].id;
-            
+
             // 4. Reply to the Client
             const clientReply = 'Hemos recibido tu comprobante. Lo he enviado al equipo de administración para su verificación. Te confirmaremos por esta vía en cuanto esté aprobado.';
             await sendMessage(remoteJid, clientReply);
@@ -438,7 +438,7 @@ ${process.env.APP_URL || 'http://localhost:3000'}/api/payments/approve/${approva
 const processAdminImage = async (remoteJid, messageId, captionText, roleName, pushName, data) => {
     try {
         console.log(`[Agent Service] Fetching admin media base64 for message: ${messageId}`);
-        
+
         let base64Data = data?.message?.imageMessage?.base64 || data?.base64;
         let mimeType = data?.message?.imageMessage?.mimetype || 'image/jpeg';
 
@@ -465,7 +465,7 @@ const processAdminImage = async (remoteJid, messageId, captionText, roleName, pu
         }
 
         console.log('[Agent Service] Sending admin image to Gemini Vision API...');
-        
+
         // 2. Query Gemini API
         const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
         const prompt = `Eres un asistente estricto de extracción de datos de comprobantes de pago financieros. Tu único trabajo es leer la imagen y extraer la información clave en formato de lista (sin saludos, sin justificaciones y sin texto extra):
@@ -502,14 +502,14 @@ const processAdminImage = async (remoteJid, messageId, captionText, roleName, pu
         // Now, append this analysis to the reasoning cycle of processAdminMessage
         const captionInst = captionText.trim() ? `Instrucciones del Jefe: "${captionText}"` : "El Jefe no dejó instrucciones de texto. Pregúntale qué desea hacer con este comprobante.";
         const injectedMessage = `${captionInst}\n\n[SISTEMA - ANÁLISIS DE LA IMAGEN ENVIADA POR EL JEFE]:\nHe extraído los siguientes datos visuales de la imagen adjunta:\n${analysisText}\n\nPor favor, atiende la solicitud del Jefe usando los datos extraídos. Si es el pago de un cliente, búscalo y regístralo. Si es un gasto o ingreso para el control financiero, usa 'log_multiple_transactions' con los montos extraídos.`;
-        
+
         // --- GUARDAR IMAGEN EN EL SERVIDOR ---
         try {
             const uploadRoot = process.platform === 'win32' ? path.join(process.cwd(), 'data') : '/data';
             const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
             const currentMonthName = meses[new Date().getMonth()];
             const uploadDir = path.join(uploadRoot, 'capref', 'Financiera', currentMonthName);
-            
+
             if (!fs.existsSync(uploadDir)) {
                 fs.mkdirSync(uploadDir, { recursive: true });
             }
@@ -594,9 +594,9 @@ export const approvePaymentById = async (approvalId) => {
         // 4. Send Confirmation WhatsApp to the Client
         const clientJid = `${approval.phone}@s.whatsapp.net`;
         const approvalMessage = `¡Hola ${approval.client_name}! ✅ Tu pago ha sido verificado y aprobado exitosamente por nuestro equipo de administración. \n\nTu servicio se encuentra activo. ¡Gracias por confiar en Adriel's Systems! ¿Hay algo más en lo que te pueda ayudar hoy?`;
-        
+
         await sendMessage(clientJid, approvalMessage);
-        
+
         // Notify El Jefe that it went successfully
         await sendMessage(ADMINS.EL_JEFE, `✅ El pago del cliente *${approval.client_name}* (Ref: ${approvalId}) ha sido aprobado y el cliente ha sido notificado.`);
 
@@ -618,7 +618,7 @@ const getFinancialSummary = async (startDate, endDate) => {
             FROM financial_ledger 
             WHERE DATE(created_at) >= $1 AND DATE(created_at) <= $2
         `, [startDate, endDate]);
-        
+
         let total_ingresos = 0;
         let total_gastos = 0;
         let total_comisiones = 0;
@@ -671,7 +671,7 @@ const processAdminMessage = async (roleName, remoteJid, messageText, pushName, i
             'SELECT sender, message_content, tool_used FROM arc_logs WHERE session_id = $1 ORDER BY timestamp DESC LIMIT 8',
             [sessionId]
         );
-        const historySummary = logHistory.rows.reverse().map(l => 
+        const historySummary = logHistory.rows.reverse().map(l =>
             `[${l.sender}]: ${l.message_content} ${l.tool_used ? `(Herramienta: ${l.tool_used})` : ''}`
         ).join('\n');
 
@@ -782,12 +782,23 @@ MENSAJE DEL USUARIO:
                 // Try to search for JSON substring
                 const jsonMatch = llmOutput.match(/\{[\s\S]*\}/);
                 if (jsonMatch) {
-                    try { parsed = JSON.parse(jsonMatch[0]); } catch (_) {}
+                    try { parsed = JSON.parse(jsonMatch[0]); } catch (_) { }
                 }
             }
 
             if (!parsed || !parsed.action) {
-                finalResponse = llmOutput;
+                // Si el LLM devolvió JSON truncado o con saltos de línea sin escapar para action="reply", extraer solo el texto
+                const replyTextMatch = String(llmOutput || '').match(/"action"\s*:\s*"reply"\s*,\s*"text"\s*:\s*"([\s\S]*)/);
+                if (replyTextMatch) {
+                    finalResponse = replyTextMatch[1]
+                        .replace(/"\s*\}\s*```?\s*$/g, '')
+                        .replace(/"\s*$/g, '')
+                        .replace(/\\n/g, '\n')
+                        .replace(/\\"/g, '"')
+                        .trim();
+                } else {
+                    finalResponse = llmOutput;
+                }
                 break;
             }
 
@@ -799,7 +810,7 @@ MENSAJE DEL USUARIO:
             // Execute Tool
             console.log(`[Agent Loop] Executing Tool: "${parsed.action}" with parameters:`, parsed.parameters);
             let toolResult = '';
-            
+
             try {
                 switch (parsed.action) {
                     case 'check_calendar_availability':
@@ -860,7 +871,7 @@ MENSAJE DEL USUARIO:
                         }
                         const cleanPhone = waPhone.replace(/\D/g, '');
                         await sendMessage(cleanPhone, waMessage);
-                        
+
                         let clientId = null;
                         if (cleanPhone.length >= 7) {
                             const suffix = cleanPhone.substring(cleanPhone.length - 7);
@@ -872,12 +883,12 @@ MENSAJE DEL USUARIO:
                                 clientId = clientResult.rows[0].id;
                             }
                         }
-                        
+
                         await query(
                             'INSERT INTO notification_logs (client_id, type, channel, status, message_body) VALUES ($1, $2, $3, $4, $5)',
                             [clientId, 'manual', 'whatsapp', 'SENT', waMessage]
                         );
-                        
+
                         toolResult = JSON.stringify({ success: true, message: `Mensaje de WhatsApp enviado exitosamente a +${cleanPhone} y registrado en el historial.` });
                         break;
                     }
@@ -920,7 +931,7 @@ MENSAJE DEL USUARIO:
                     case 'get_current_balance': {
                         const targetAccount = parsed.parameters?.account;
                         const rate = await getBCVRate() || 1;
-                        
+
                         let querySql = `
                             SELECT 
                                 account_name,
@@ -941,7 +952,7 @@ MENSAJE DEL USUARIO:
                         querySql += ` GROUP BY account_name`;
 
                         const res = await query(querySql, params);
-                        
+
                         let accountsMap = {};
                         let totalUsd = 0;
                         for (const row of res.rows) {
@@ -1091,7 +1102,7 @@ MENSAJE DEL USUARIO:
                             try {
                                 let r = await query(`SELECT rate_ves FROM exchange_rates_history WHERE date = $1::date`, [use_historical_date]);
                                 if (r.rows.length > 0) rate = parseFloat(r.rows[0].rate_ves);
-                            } catch (e) {}
+                            } catch (e) { }
                         }
                         if (!rate) {
                             rate = await getBCVRate();
@@ -1177,7 +1188,7 @@ MENSAJE DEL USUARIO:
                             `, [type.toUpperCase(), concept, finalAmountVES, finalAmountUSD, rateToUse, accountName]);
                             successCount++;
                         }
-                        
+
                         // ----- STEP 2: Google Sheets Backup -----
                         try {
                             const sheetName = 'Registro Financiero EVA';
@@ -1252,8 +1263,8 @@ MENSAJE DEL USUARIO:
                             const primaryAccount = transactions[0]?.account || 'Efectivo';
                             const primaryAccData = balancesSummary[primaryAccount] || { usd: 0, ves: 0 };
 
-                            toolResult = JSON.stringify({ 
-                                success: true, 
+                            toolResult = JSON.stringify({
+                                success: true,
                                 message: `Se registraron ${successCount} transacciones correctamente.`,
                                 cuenta_afectada: primaryAccount,
                                 saldo_cuenta: {
@@ -1268,7 +1279,7 @@ MENSAJE DEL USUARIO:
                         } else {
                             toolResult = JSON.stringify({ success: false, message: 'Ninguna transacción fue válida para registrar.' });
                         }
-                        
+
                         break;
                     }
                     default:
@@ -1457,7 +1468,7 @@ export const registerClientPayment = async (clientId, amount, currency, referenc
         let amount_usd = 0;
         let amount_ves = 0;
         let rate = 0;
-        
+
         if (currency.toUpperCase() === 'VES') {
             rate = await getBCVRate() || 1;
             amount_ves = amount;
@@ -1655,7 +1666,7 @@ REGLAS DE NEGOCIO:
         if (reasonMatch) {
             reason = reasonMatch[1].trim();
         }
-        
+
         const cleanReply = replyText.replace(/\[MOSTRAR_CALENDARIO\]/gi, '').replace(/\[MOTIVO:.*?\]/gi, '').trim();
 
         // 7. Save Eva's clean reply to Database (non-blocking)
@@ -1683,7 +1694,7 @@ const callLLM = async (systemPrompt, messages) => {
     if (GEMINI_API_KEY && GEMINI_API_KEY.trim() !== '') {
         try {
             const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
-            
+
             // Format messages for Gemini API
             const contents = [
                 {
@@ -1795,7 +1806,7 @@ export const registerEvolutionWebhook = async () => {
     try {
         const appUrl = process.env.APP_URL || 'https://app.adrielssystems.com';
         const webhookUrl = `${appUrl}/api/webhooks/whatsapp`;
-        
+
         console.log(`[Agent Service] Registering webhook in Evolution API... URL: ${webhookUrl}`);
 
         if (!EVOLUTION_API_KEY) {
