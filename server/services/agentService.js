@@ -128,18 +128,22 @@ export const handleIncomingWebhook = async (req, res) => {
 
         console.log(`[Agent Service] Message from ${remoteJidAlt} (${pushName}): [${messageType}] "${messageText}"`);
 
-        // Check if Admin
-        const isAdmin = Object.values(ADMINS).includes(remoteJidAlt);
+        // Check if Admin (supports both @s.whatsapp.net and @lid formats)
+        const adminNumbers = Object.values(ADMINS).map(jid => jid.replace(/\D/g, ''));
+        const isAdmin = [remoteJid, remoteJidAlt].some(jid =>
+            jid && (Object.values(ADMINS).includes(jid) || adminNumbers.includes(jid.replace(/\D/g, '')))
+        );
+        const adminReplyJid = ADMINS.EL_JEFE;
 
         // 2. Handle Admin immediately (no debouncing needed)
         if (isAdmin) {
             const roleName = 'EL_JEFE';
             if (messageType === 'imageMessage') {
                 const messageId = key.id;
-                await processAdminImage(remoteJid, messageId, messageText, roleName, pushName, data);
+                await processAdminImage(adminReplyJid, messageId, messageText, roleName, pushName, data);
                 return res.status(200).json({ status: 'processed', type: 'admin_image' });
             }
-            await processAdminMessage(roleName, remoteJid, messageText, pushName, isAudio);
+            await processAdminMessage(roleName, adminReplyJid, messageText, pushName, isAudio);
             return res.status(200).json({ status: 'processed', type: 'admin' });
         }
 
@@ -668,7 +672,7 @@ const processAdminMessage = async (roleName, remoteJid, messageText, pushName, i
 
         // Fetch logs for memory
         const logHistory = await query(
-            'SELECT sender, message_content, tool_used FROM arc_logs WHERE session_id = $1 ORDER BY timestamp DESC LIMIT 8',
+            'SELECT sender, message_content, tool_used FROM arc_logs WHERE session_id = $1 ORDER BY timestamp DESC LIMIT 15',
             [sessionId]
         );
         const historySummary = logHistory.rows.reverse().map(l =>
@@ -706,6 +710,7 @@ Debes usar estas herramientas cuando te pidan gestionar el calendario, email, ta
 - search_client_by_name(name) (Úsala para buscar clientes por su nombre cuando no tengas su número de teléfono)
 - register_client_payment(clientId, amount, currency, reference, notes, account_name) (Úsala para registrar un pago verificado de un cliente. Esto renueva su servicio, le notifica por WhatsApp y automáticamente registra el ingreso. ATENCIÓN: Si el pago incluye una comisión bancaria (ej. PayPal), debes registrar la comisión aparte usando también log_multiple_transactions o sumar/restar mentalmente para que la contabilidad sea exacta. Pero preferiblemente, dile al Jefe que usaste esta para renovar el servicio pero que debe registrar la comisión aparte.)
 - send_whatsapp(phone, message) (Úsala para enviar un mensaje directo de WhatsApp a un cliente o número. Ej: recordatorios de pago, notificaciones personalizadas o cualquier mensaje que el Jefe te solicite enviar por WhatsApp)
+- broadcast_whatsapp(messageTemplate, filter) (REQUIERE AUTORIZACIÓN EXPLÍCITA DEL JEFE. Úsala para enviar un mensaje masivo por WhatsApp a los clientes registrados. 'messageTemplate' acepta [Nombre] para personalizar automáticamente con el nombre de cada cliente. 'filter' opcional: "active" para clientes activos [por defecto] o "all" para todos. Si el Jefe aún no ha aprobado el texto, muéstrale primero el borrador y pide su confirmación antes de ejecutarla.)
 - create_financial_sheet() (Úsala si el Jefe te pide explícitamente crear o inicializar el documento de Excel/Sheets para llevar los registros financieros desde cero)
 - get_bcv_rate() (Úsala si el Jefe te pregunta cuál es la tasa del dólar actual del BCV)
 - log_multiple_transactions(transactions) (Usa esta herramienta cuando el Jefe indique que realizó un gasto, recibió un pago, pagó una comisión o hizo una transferencia/traspaso/compra de saldo entre cuentas.
@@ -746,8 +751,8 @@ B) Si tienes la respuesta final para el usuario:
 }
 
 4. REGLAS DE CONTROL DE FLUJO Y EVITACIÓN DE BUCLES (CRÍTICO):
-- Ejecución Única: Si una herramienta de acción directa (como \`send_whatsapp\`, \`send_email\`, \`register_client_payment\`, \`schedule_meeting\`, \`add_task\`, etc.) ya se ejecutó exitosamente y tienes el resultado del sistema (e.g. \`{"success":true,...}\`), NO debes volver a llamarla ni llamar a otra similar en el mismo turno. Tu paso siguiente e inmediato debe ser responder al Jefe con la acción "reply" para informar de la confirmación final.
-- Cero Duplicados: Nunca envíes dos recordatorios o mensajes por WhatsApp en una misma interacción.
+- Ejecución Única: Si una herramienta de acción directa (como \`send_whatsapp\`, \`broadcast_whatsapp\`, \`send_email\`, \`register_client_payment\`, \`schedule_meeting\`, \`add_task\`, etc.) ya se ejecutó exitosamente y tienes el resultado del sistema (e.g. \`{"success":true,...}\`), NO debes volver a llamarla ni llamar a otra similar en el mismo turno. Tu paso siguiente e inmediato debe ser responder al Jefe con la acción "reply" para informar de la confirmación final.
+- Cero Duplicados: Nunca envíes dos recordatorios o mensajes repetidos en una misma interacción.
 
 5. CONOCIMIENTO DEL PROYECTO MUNIRIX (PRODUCTO SAAS DE ADRIEL'S SYSTEMS):
 - Munirix (https://munirix.net) es la plataforma SaaS de Adriel's Systems para crear Agentes IA en WhatsApp, CRM multitenant y Agendamiento de Citas con Google Calendar / Meet.
@@ -769,7 +774,7 @@ MENSAJE DEL USUARIO:
         let loopCount = 0;
         let currentPrompt = systemMessage;
 
-        while (loopCount < 3) {
+        while (loopCount < 5) {
             loopCount++;
             console.log(`[Agent Loop] Executing reasoning cycle ${loopCount}...`);
 
@@ -890,6 +895,63 @@ MENSAJE DEL USUARIO:
                         );
 
                         toolResult = JSON.stringify({ success: true, message: `Mensaje de WhatsApp enviado exitosamente a +${cleanPhone} y registrado en el historial.` });
+                        break;
+                    }
+                    case 'broadcast_whatsapp': {
+                        const { messageTemplate, filter = 'active' } = parsed.parameters || {};
+                        if (!messageTemplate || typeof messageTemplate !== 'string' || messageTemplate.trim() === '') {
+                            toolResult = JSON.stringify({ success: false, message: 'Falta el parámetro requerido: messageTemplate.' });
+                            break;
+                        }
+
+                        const whereClause = filter === 'all'
+                            ? "WHERE phone IS NOT NULL AND TRIM(phone) <> ''"
+                            : "WHERE is_active = true AND phone IS NOT NULL AND TRIM(phone) <> ''";
+
+                        const clientsRes = await query(`SELECT id, name, phone FROM clients ${whereClause} ORDER BY id ASC`);
+                        const clients = clientsRes.rows;
+
+                        if (clients.length === 0) {
+                            toolResult = JSON.stringify({ success: false, message: 'No se encontraron clientes con teléfono válido para enviar el mensaje.' });
+                            break;
+                        }
+
+                        let sentCount = 0;
+                        const failed = [];
+
+                        for (let i = 0; i < clients.length; i++) {
+                            const client = clients[i];
+                            const cleanPhone = client.phone.replace(/\D/g, '');
+                            if (!cleanPhone) {
+                                failed.push({ id: client.id, name: client.name, error: 'Teléfono inválido' });
+                                continue;
+                            }
+
+                            const personalizedMsg = messageTemplate.replace(/\[Nombre\]|\{nombre\}|\{\{nombre\}\}/gi, client.name || 'estimado cliente');
+
+                            try {
+                                await sendMessage(cleanPhone, personalizedMsg);
+                                await query(
+                                    'INSERT INTO notification_logs (client_id, type, channel, status, message_body) VALUES ($1, $2, $3, $4, $5)',
+                                    [client.id, 'broadcast', 'whatsapp', 'SENT', personalizedMsg]
+                                );
+                                sentCount++;
+                            } catch (sendErr) {
+                                failed.push({ id: client.id, name: client.name, phone: cleanPhone, error: sendErr.message });
+                            }
+
+                            if (i < clients.length - 1) {
+                                await new Promise(resolve => setTimeout(resolve, 2000));
+                            }
+                        }
+
+                        toolResult = JSON.stringify({
+                            success: true,
+                            total: clients.length,
+                            sent: sentCount,
+                            failedCount: failed.length,
+                            failed
+                        });
                         break;
                     }
                     case 'edit_client':
