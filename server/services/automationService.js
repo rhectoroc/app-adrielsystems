@@ -77,6 +77,33 @@ export const sendMessage = async (number, text) => {
 };
 
 /**
+ * Sends an Image via Evolution API
+ */
+export const sendImage = async (number, base64OrUrl, caption = '', mimetype = 'image/png') => {
+    if (!EVOLUTION_API_KEY) {
+        throw new Error('EVOLUTION_API_KEY is not defined');
+    }
+
+    const cleanPhone = number.replace(/\D/g, '');
+    const evolutionUrl = `${EVOLUTION_API_URL}/message/sendMedia/${INSTANCE_NAME}`;
+    const cleanMedia = String(base64OrUrl).replace(/^data:image\/\w+;base64,/, '');
+
+    return axios.post(evolutionUrl, {
+        number: cleanPhone,
+        mediatype: 'image',
+        mimetype,
+        caption,
+        media: cleanMedia,
+        fileName: 'eva-design.png'
+    }, {
+        headers: {
+            'apikey': EVOLUTION_API_KEY,
+            'Content-Type': 'application/json'
+        }
+    });
+};
+
+/**
  * Sends a Voice Note (Audio) via Evolution API using OpenAI TTS (with Google TTS fallback)
  */
 export const sendVoiceNote = async (number, text) => {

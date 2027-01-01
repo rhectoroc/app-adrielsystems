@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { query } from '../db.js';
-import { sendMessage, sendVoiceNote, runBillingNotifications } from './automationService.js';
+import { sendMessage, sendVoiceNote, sendImage, runBillingNotifications } from './automationService.js';
 import * as googleService from './googleService.js';
 import fs from 'fs';
 import path from 'path';
@@ -729,7 +729,7 @@ Debes usar estas herramientas cuando te pidan gestionar el calendario, email, ta
 - search_client_by_name(name) (Úsala para buscar clientes por su nombre cuando no tengas su número de teléfono)
 - register_client_payment(clientId, amount, currency, reference, notes, account_name) (Úsala para registrar un pago verificado de un cliente. Esto renueva su servicio, le notifica por WhatsApp y automáticamente registra el ingreso. ATENCIÓN: Si el pago incluye una comisión bancaria (ej. PayPal), debes registrar la comisión aparte usando también log_multiple_transactions o sumar/restar mentalmente para que la contabilidad sea exacta. Pero preferiblemente, dile al Jefe que usaste esta para renovar el servicio pero que debe registrar la comisión aparte.)
 - send_whatsapp(phone, message) (Úsala para enviar un mensaje directo de WhatsApp a un cliente o número. Ej: recordatorios de pago, notificaciones personalizadas o cualquier mensaje que el Jefe te solicite enviar por WhatsApp)
-- broadcast_whatsapp(messageTemplate, filter) (REQUIERE AUTORIZACIÓN EXPLÍCITA DEL JEFE. Úsala para enviar un mensaje masivo por WhatsApp a los clientes registrados. 'messageTemplate' acepta [Nombre] para personalizar automáticamente con el nombre de cada cliente. 'filter' opcional: "active" para clientes activos [por defecto] o "all" para todos. Si el Jefe aún no ha aprobado el texto, muéstrale primero el borrador y pide su confirmación antes de ejecutarla.)
+- broadcast_whatsapp(messageTemplate, filter, clientNames) (REQUIERE AUTORIZACIÓN EXPLÍCITA DEL JEFE. Úsala para enviar un mensaje por WhatsApp a múltiples clientes o a una lista específica de clientes. 'messageTemplate' acepta [Nombre] para personalizar automáticamente con el nombre de cada cliente. 'filter' opcional: "active" [por defecto] o "all". 'clientNames' opcional: arreglo de nombres exactos o parciales cuando el Jefe pida enviar solo a clientes específicos, ej. ["Wilfredo Bocaranda", "Julio Borges"]. Si el Jefe ya te pidió enviarles el mensaje, ejecútala directamente.)
 - list_plans() (Lista todos los planes disponibles en Adriel's Systems con su id, nombre, costo y ciclo)
 - create_client(name, phone, email, plan_id, notes) (Crea un nuevo cliente en el sistema. Si se pasa 'plan_id', también le activa ese servicio por 1 mes automáticamente)
 - toggle_client_status(client_id_or_phone, is_active) (Activa [true] o suspende [false] un cliente por su ID o teléfono)
@@ -741,6 +741,7 @@ Debes usar estas herramientas cuando te pidan gestionar el calendario, email, ta
 - save_memory(key, content) (Guarda una regla, preferencia o dato permanente en tu memoria a largo plazo cuando el Jefe diga "recuerda que...")
 - delete_memory(key) (Elimina una regla guardada en tu memoria permanente)
 - schedule_reminder(message, remind_at) (Programa un recordatorio para enviar por WhatsApp al Jefe en la fecha/hora indicada. 'remind_at' debe ser ISO-8601 con zona -04:00, ej: "2027-01-02T09:00:00-04:00")
+- generate_image(prompt, caption, target_phone) (Genera una imagen con IA y la envía por WhatsApp. 'prompt' debe ser una descripción detallada en inglés del diseño/escena, estilo profesional y textos exactos a incluir. 'caption' es el texto que acompaña la imagen. 'target_phone' es opcional; por defecto la envía al Jefe.)
 - create_financial_sheet() (Úsala si el Jefe te pide explícitamente crear o inicializar el documento de Excel/Sheets para llevar los registros financieros desde cero)
 - get_bcv_rate() (Úsala si el Jefe te pregunta cuál es la tasa del dólar actual del BCV)
 - log_multiple_transactions(transactions) (Usa esta herramienta cuando el Jefe indique que realizó un gasto, recibió un pago, pagó una comisión o hizo una transferencia/traspaso/compra de saldo entre cuentas.
@@ -781,6 +782,7 @@ B) Si tienes la respuesta final para el usuario:
 }
 
 4. REGLAS DE CONTROL DE FLUJO Y EVITACIÓN DE BUCLES (CRÍTICO):
+- PROHIBIDO PROMETER SIN EJECUTAR: NUNCA respondas con \`"action": "reply"\` diciendo "en un momento le confirmo", "enseguida lo envío" o "ya lo proceso" si todavía no has ejecutado la herramienta. Cuando el Jefe te dé una orden, DEBES devolver primero la llamada a la herramienta (\`broadcast_whatsapp\`, \`send_whatsapp\`, \`search_client_by_name\`, etc.) y esperar el resultado del sistema. Solo responde con \`"action": "reply"\` DESPUÉS de que la herramienta haya devuelto \`{"success":true,...}\`.
 - Ejecución Única: Si una herramienta de acción directa (como \`send_whatsapp\`, \`broadcast_whatsapp\`, \`send_email\`, \`register_client_payment\`, \`schedule_meeting\`, \`add_task\`, etc.) ya se ejecutó exitosamente y tienes el resultado del sistema (e.g. \`{"success":true,...}\`), NO debes volver a llamarla ni llamar a otra similar en el mismo turno. Tu paso siguiente e inmediato debe ser responder al Jefe con la acción "reply" para informar de la confirmación final.
 - Cero Duplicados: Nunca envíes dos recordatorios o mensajes repetidos en una misma interacción.
 
@@ -931,17 +933,26 @@ MENSAJE DEL USUARIO:
                         break;
                     }
                     case 'broadcast_whatsapp': {
-                        const { messageTemplate, filter = 'active' } = parsed.parameters || {};
+                        const { messageTemplate, filter = 'active', clientNames } = parsed.parameters || {};
                         if (!messageTemplate || typeof messageTemplate !== 'string' || messageTemplate.trim() === '') {
                             toolResult = JSON.stringify({ success: false, message: 'Falta el parámetro requerido: messageTemplate.' });
                             break;
                         }
 
-                        const whereClause = filter === 'all'
-                            ? "WHERE phone IS NOT NULL AND TRIM(phone) <> ''"
-                            : "WHERE is_active = true AND phone IS NOT NULL AND TRIM(phone) <> ''";
+                        let clientsRes;
+                        if (Array.isArray(clientNames) && clientNames.length > 0) {
+                            const patterns = clientNames.map(n => `%${String(n).trim()}%`).filter(Boolean);
+                            clientsRes = await query(
+                                "SELECT id, name, phone FROM clients WHERE phone IS NOT NULL AND TRIM(phone) <> '' AND name ILIKE ANY($1::text[]) ORDER BY id ASC",
+                                [patterns]
+                            );
+                        } else {
+                            const whereClause = filter === 'all'
+                                ? "WHERE phone IS NOT NULL AND TRIM(phone) <> ''"
+                                : "WHERE is_active = true AND phone IS NOT NULL AND TRIM(phone) <> ''";
+                            clientsRes = await query(`SELECT id, name, phone FROM clients ${whereClause} ORDER BY id ASC`);
+                        }
 
-                        const clientsRes = await query(`SELECT id, name, phone FROM clients ${whereClause} ORDER BY id ASC`);
                         const clients = clientsRes.rows;
 
                         if (clients.length === 0) {
@@ -1142,6 +1153,53 @@ MENSAJE DEL USUARIO:
                             ['584140108030', rMsg, remind_at]
                         );
                         toolResult = JSON.stringify({ success: true, reminder: ins.rows[0] });
+                        break;
+                    }
+                    case 'generate_image': {
+                        const { prompt: imgPrompt, caption: imgCaption = '', target_phone } = parsed.parameters || {};
+                        if (!imgPrompt) {
+                            toolResult = JSON.stringify({ success: false, message: 'Falta parámetro requerido: prompt.' });
+                            break;
+                        }
+                        const openaiKey = process.env.OPENAI_API_KEY;
+                        if (!openaiKey) {
+                            toolResult = JSON.stringify({ success: false, message: 'OPENAI_API_KEY no está configurada para generar imágenes.' });
+                            break;
+                        }
+
+                        let imagePayload = null;
+                        try {
+                            const genRes = await axios.post('https://api.openai.com/v1/images/generations', {
+                                model: 'gpt-image-1',
+                                prompt: imgPrompt,
+                                n: 1,
+                                size: '1024x1024'
+                            }, {
+                                headers: { 'Authorization': `Bearer ${openaiKey}`, 'Content-Type': 'application/json' }
+                            });
+                            imagePayload = genRes.data?.data?.[0]?.b64_json || genRes.data?.data?.[0]?.url;
+                        } catch (gptImgErr) {
+                            console.warn('[Agent Service] gpt-image-1 failed, falling back to dall-e-3:', gptImgErr.response?.data || gptImgErr.message);
+                            const dalleRes = await axios.post('https://api.openai.com/v1/images/generations', {
+                                model: 'dall-e-3',
+                                prompt: imgPrompt,
+                                n: 1,
+                                size: '1024x1024',
+                                response_format: 'b64_json'
+                            }, {
+                                headers: { 'Authorization': `Bearer ${openaiKey}`, 'Content-Type': 'application/json' }
+                            });
+                            imagePayload = dalleRes.data?.data?.[0]?.b64_json || dalleRes.data?.data?.[0]?.url;
+                        }
+
+                        if (!imagePayload) {
+                            toolResult = JSON.stringify({ success: false, message: 'No se pudo obtener la imagen generada.' });
+                            break;
+                        }
+
+                        const recipient = target_phone ? target_phone.replace(/\D/g, '') : ADMINS.EL_JEFE;
+                        await sendImage(recipient, imagePayload, imgCaption);
+                        toolResult = JSON.stringify({ success: true, message: 'Imagen generada y enviada por WhatsApp exitosamente.' });
                         break;
                     }
                     case 'edit_client':
