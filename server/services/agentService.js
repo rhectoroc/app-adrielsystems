@@ -1816,12 +1816,15 @@ export const registerEvolutionWebhook = async () => {
 
         const url = `${EVOLUTION_API_URL}/webhook/set/${INSTANCE_NAME}`;
         const payload = {
-            enabled: true,
-            url: webhookUrl,
-            webhookByEvents: false,
-            events: [
-                "MESSAGES_UPSERT"
-            ]
+            webhook: {
+                enabled: true,
+                url: webhookUrl,
+                byEvents: false,
+                base64: false,
+                events: [
+                    "MESSAGES_UPSERT"
+                ]
+            }
         };
 
         const response = await axios.post(url, payload, {
@@ -1833,7 +1836,7 @@ export const registerEvolutionWebhook = async () => {
 
         console.log('[Agent Service] Webhook registration response:', response.data);
     } catch (error) {
-        console.error('[Agent Service] Failed to register webhook in Evolution API:', error.response?.data || error.message);
+        console.error('[Agent Service] Failed to register webhook in Evolution API:', JSON.stringify(error.response?.data || error.message));
     }
 };
 
