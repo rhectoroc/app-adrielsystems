@@ -3,6 +3,7 @@ import axios from 'axios';
 import { query } from '../db.js';
 import OpenAI from 'openai';
 import * as googleTTS from 'google-tts-api';
+import * as googleService from './googleService.js';
 
 /**
  * Automation Service
@@ -319,6 +320,86 @@ export const fetchAndSaveBCVRate = async () => {
 };
 
 /**
+ * Process due EVA scheduled reminders
+ */
+export const processDueReminders = async () => {
+    try {
+        const due = await query(`
+            SELECT id, target_jid, message
+            FROM eva_reminders
+            WHERE status = 'PENDING' AND remind_at <= NOW()
+            ORDER BY remind_at ASC
+        `);
+
+        for (const rem of due.rows) {
+            try {
+                await sendMessage(rem.target_jid, `⏰ *RECORDATORIO DE EVA*\n\n${rem.message}`);
+                await query("UPDATE eva_reminders SET status = 'SENT' WHERE id = $1", [rem.id]);
+            } catch (sendErr) {
+                console.error(`[Automation] Failed sending reminder ${rem.id}:`, sendErr.message);
+            }
+        }
+    } catch (err) {
+        if (!err.message?.includes('does not exist')) {
+            console.error('[Automation] Error checking due reminders:', err.message);
+        }
+    }
+};
+
+/**
+ * Send daily 8:05 AM Executive Briefing to El Jefe
+ */
+export const sendDailyExecutiveBriefing = async () => {
+    try {
+        const rateRes = await query("SELECT rate_ves FROM exchange_rates_history ORDER BY date DESC LIMIT 1");
+        const bcvRate = rateRes.rows[0]?.rate_ves || 'N/D';
+
+        const dueServicesRes = await query(`
+            SELECT c.name AS client_name, s.name AS service_name, s.expiration_date
+            FROM services s
+            JOIN clients c ON c.id = s.client_id
+            WHERE s.status = 'ACTIVE' AND c.is_active = true
+              AND s.expiration_date <= CURRENT_DATE + INTERVAL '3 days'
+            ORDER BY s.expiration_date ASC
+            LIMIT 10
+        `);
+
+        const pendingApprovalsRes = await query("SELECT COUNT(*)::INT AS cnt FROM payment_approvals WHERE status = 'PENDING'");
+        const pendingApprovals = pendingApprovalsRes.rows[0]?.cnt || 0;
+
+        let calendarLines = [];
+        try {
+            const startOfDay = new Date();
+            startOfDay.setHours(0, 0, 0, 0);
+            const endOfDay = new Date();
+            endOfDay.setHours(23, 59, 59, 999);
+            const events = await googleService.listCalendarEvents('JEFE', startOfDay.toISOString(), endOfDay.toISOString());
+            if (Array.isArray(events) && events.length > 0) {
+                calendarLines = events.slice(0, 5).map(e => `• ${e.summary || 'Reunión'} (${(e.start?.dateTime || e.start?.date || '').slice(11, 16) || 'Todo el día'})`);
+            }
+        } catch (_) { }
+
+        const dueLines = dueServicesRes.rows.map(r => {
+            const d = r.expiration_date ? new Date(r.expiration_date).toISOString().split('T')[0] : 'N/D';
+            return `• *${r.client_name}* (${r.service_name}) — vence ${d}`;
+        });
+
+        const briefing = [
+            `☀️ *Buenos días, Jefe. Briefing Ejecutivo de EVA*`,
+            `💱 *Tasa BCV:* ${bcvRate} VES/USD`,
+            `🧾 *Pagos por aprobar:* ${pendingApprovals}`,
+            calendarLines.length > 0 ? `\n📅 *Agenda de hoy:*\n${calendarLines.join('\n')}` : `\n📅 *Agenda de hoy:* Sin reuniones registradas`,
+            dueLines.length > 0 ? `\n⚠️ *Servicios vencidos o por vencer (≤3 días):*\n${dueLines.join('\n')}` : `\n✅ *Cobranza:* Sin servicios críticos en los próximos 3 días`
+        ].join('\n');
+
+        await sendMessage('584140108030', briefing);
+        console.log('[Automation] Daily executive briefing sent to El Jefe.');
+    } catch (err) {
+        console.error('[Automation] Error sending daily briefing:', err.message);
+    }
+};
+
+/**
  * Initialize Cron Job
  */
 export const initAutomation = () => {
@@ -346,8 +427,24 @@ export const initAutomation = () => {
         timezone: "America/Caracas"
     });
 
+    // Daily executive briefing at 8:05 AM Venezuela time
+    cron.schedule('5 8 * * *', async () => {
+        await sendDailyExecutiveBriefing();
+    }, {
+        scheduled: true,
+        timezone: "America/Caracas"
+    });
+
+    // Check scheduled EVA reminders every minute
+    cron.schedule('* * * * *', async () => {
+        await processDueReminders();
+    }, {
+        scheduled: true,
+        timezone: "America/Caracas"
+    });
+
     // Also fetch it right now on startup to ensure we have a rate for today
     fetchAndSaveBCVRate();
 
-    console.log('[Automation] Notification service initialized (Billing days: 1st and last day of each month. BCV fetch: 8 AM, 1 PM & 7 PM)');
+    console.log('[Automation] Notification service initialized (Billing days: 1st/last day, BCV: 8AM/1PM/7PM, Briefing: 8:05AM, Reminders: every min)');
 };

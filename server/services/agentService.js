@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { query } from '../db.js';
-import { sendMessage, sendVoiceNote } from './automationService.js';
+import { sendMessage, sendVoiceNote, runBillingNotifications } from './automationService.js';
 import * as googleService from './googleService.js';
 import fs from 'fs';
 import path from 'path';
@@ -22,6 +22,9 @@ const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 // Buffer to debounce consecutive client messages
 const messageBuffers = new Map();
 const DEBOUNCE_TIME = 7000; // 7 seconds
+
+// Human Takeover: temporarily pause bot auto-replies for specific client phones
+const pausedClients = new Map(); // cleanPhone -> expiresAtMs
 
 // Defined Admin Phone Numbers
 const ADMINS = {
@@ -147,7 +150,14 @@ export const handleIncomingWebhook = async (req, res) => {
             return res.status(200).json({ status: 'processed', type: 'admin' });
         }
 
-        // 3. Handle Regular Client (Image check or Debounced Text)
+        // 3. Handle Regular Client (skip if paused by Admin takeover)
+        const cleanClientPhone = remoteJid.replace(/\D/g, '');
+        const pausedUntil = pausedClients.get(cleanClientPhone);
+        if (pausedUntil && Date.now() < pausedUntil) {
+            console.log(`[Agent Service] Bot paused for ${cleanClientPhone} (human takeover). Skipping auto-reply.`);
+            return res.status(200).json({ status: 'paused', reason: 'Human takeover active' });
+        }
+
         if (messageType === 'imageMessage') {
             // Retrieve media base64 from Evolution API and check receipt
             const messageId = key.id;
@@ -679,6 +689,15 @@ const processAdminMessage = async (roleName, remoteJid, messageText, pushName, i
             `[${l.sender}]: ${l.message_content} ${l.tool_used ? `(Herramienta: ${l.tool_used})` : ''}`
         ).join('\n');
 
+        // Load persistent long-term memory rules
+        let memorySummary = 'Sin reglas guardadas aún.';
+        try {
+            const memRes = await query('SELECT memory_key, content FROM eva_memory ORDER BY updated_at DESC LIMIT 25');
+            if (memRes.rows.length > 0) {
+                memorySummary = memRes.rows.map(m => `- [${m.memory_key}]: ${m.content}`).join('\n');
+            }
+        } catch (_) { }
+
         // Setup Agent System Instruction with JSON-based Tool Calling definition
         const systemMessage = `=0. ROL Y OBJETIVO PRINCIPAL
 Actúas como EVA, la asistente virtual inteligente y ejecutiva personal de el Jefe (Hector Ollarves). Tu misión es asistirle con la máxima calidez, cortesía y eficiencia en el día a día.
@@ -711,6 +730,17 @@ Debes usar estas herramientas cuando te pidan gestionar el calendario, email, ta
 - register_client_payment(clientId, amount, currency, reference, notes, account_name) (Úsala para registrar un pago verificado de un cliente. Esto renueva su servicio, le notifica por WhatsApp y automáticamente registra el ingreso. ATENCIÓN: Si el pago incluye una comisión bancaria (ej. PayPal), debes registrar la comisión aparte usando también log_multiple_transactions o sumar/restar mentalmente para que la contabilidad sea exacta. Pero preferiblemente, dile al Jefe que usaste esta para renovar el servicio pero que debe registrar la comisión aparte.)
 - send_whatsapp(phone, message) (Úsala para enviar un mensaje directo de WhatsApp a un cliente o número. Ej: recordatorios de pago, notificaciones personalizadas o cualquier mensaje que el Jefe te solicite enviar por WhatsApp)
 - broadcast_whatsapp(messageTemplate, filter) (REQUIERE AUTORIZACIÓN EXPLÍCITA DEL JEFE. Úsala para enviar un mensaje masivo por WhatsApp a los clientes registrados. 'messageTemplate' acepta [Nombre] para personalizar automáticamente con el nombre de cada cliente. 'filter' opcional: "active" para clientes activos [por defecto] o "all" para todos. Si el Jefe aún no ha aprobado el texto, muéstrale primero el borrador y pide su confirmación antes de ejecutarla.)
+- list_plans() (Lista todos los planes disponibles en Adriel's Systems con su id, nombre, costo y ciclo)
+- create_client(name, phone, email, plan_id, notes) (Crea un nuevo cliente en el sistema. Si se pasa 'plan_id', también le activa ese servicio por 1 mes automáticamente)
+- toggle_client_status(client_id_or_phone, is_active) (Activa [true] o suspende [false] un cliente por su ID o teléfono)
+- list_pending_payments() (Lista los comprobantes de pago pendientes de aprobación en payment_approvals)
+- resolve_payment_approval(approval_id, decision) (Aprueba ['APPROVE'] o rechaza ['REJECT'] un comprobante pendiente de pago y notifica automáticamente al cliente)
+- trigger_billing_notifications() (Dispara manualmente el ciclo de avisos de cobro automáticos de hoy)
+- pause_bot_for_client(phone, minutes) (Pausa las respuestas automáticas del bot para un cliente específico durante 'minutes' minutos [ej. 120] para que el Jefe lo atienda personalmente, o usa 0 para reactivarlo)
+- get_client_chat_history(phone, limit) (Consulta los últimos mensajes que un cliente conversó con EVA)
+- save_memory(key, content) (Guarda una regla, preferencia o dato permanente en tu memoria a largo plazo cuando el Jefe diga "recuerda que...")
+- delete_memory(key) (Elimina una regla guardada en tu memoria permanente)
+- schedule_reminder(message, remind_at) (Programa un recordatorio para enviar por WhatsApp al Jefe en la fecha/hora indicada. 'remind_at' debe ser ISO-8601 con zona -04:00, ej: "2027-01-02T09:00:00-04:00")
 - create_financial_sheet() (Úsala si el Jefe te pide explícitamente crear o inicializar el documento de Excel/Sheets para llevar los registros financieros desde cero)
 - get_bcv_rate() (Úsala si el Jefe te pregunta cuál es la tasa del dólar actual del BCV)
 - log_multiple_transactions(transactions) (Usa esta herramienta cuando el Jefe indique que realizó un gasto, recibió un pago, pagó una comisión o hizo una transferencia/traspaso/compra de saldo entre cuentas.
@@ -762,6 +792,9 @@ B) Si tienes la respuesta final para el usuario:
   * Negocio ($70/mes): Múltiples asesores en Inbox, Google Workspace completo, seguimiento automático.
   * Empresa ($150/mes): Meta Cloud API Oficial, múltiples números, soporte prioritario.
 - Métodos de pago aceptados en Munirix: PayPal, Binance Pay, Zelle y Pago Móvil.
+
+MEMORIA PERSISTENTE DEL JEFE (Reglas y preferencias guardadas):
+${memorySummary}
 
 HISTORIAL DE CONVERSACIÓN:
 ${historySummary}
@@ -952,6 +985,163 @@ MENSAJE DEL USUARIO:
                             failedCount: failed.length,
                             failed
                         });
+                        break;
+                    }
+                    case 'list_plans': {
+                        const plansRes = await query('SELECT id, name, description, cost, currency, billing_cycle FROM plans ORDER BY id ASC');
+                        toolResult = JSON.stringify({ success: true, plans: plansRes.rows });
+                        break;
+                    }
+                    case 'create_client': {
+                        const { name: cName, phone: cPhone, email: cEmail, plan_id: cPlanId, notes: cNotes } = parsed.parameters || {};
+                        if (!cName || !cPhone) {
+                            toolResult = JSON.stringify({ success: false, message: 'Faltan parámetros requeridos: name y phone.' });
+                            break;
+                        }
+                        const cleanCPhone = cPhone.replace(/\D/g, '');
+                        const clientInsert = await query(
+                            'INSERT INTO clients (name, phone, email, notes, is_active) VALUES ($1, $2, $3, $4, true) RETURNING id, name, phone',
+                            [cName, cleanCPhone, cEmail || null, cNotes || null]
+                        );
+                        const newClient = clientInsert.rows[0];
+                        let serviceCreated = null;
+
+                        if (cPlanId) {
+                            const planRes = await query('SELECT id, name, cost, currency FROM plans WHERE id = $1', [cPlanId]);
+                            if (planRes.rows.length > 0) {
+                                const plan = planRes.rows[0];
+                                await query(
+                                    `INSERT INTO services (client_id, name, cost, currency, status, expiration_date)
+                                     VALUES ($1, $2, $3, $4, 'ACTIVE', CURRENT_DATE + INTERVAL '1 month')`,
+                                    [newClient.id, plan.name, plan.cost, plan.currency || 'USD']
+                                );
+                                serviceCreated = plan.name;
+                            }
+                        }
+                        toolResult = JSON.stringify({ success: true, client: newClient, serviceCreated });
+                        break;
+                    }
+                    case 'toggle_client_status': {
+                        const { client_id_or_phone, is_active } = parsed.parameters || {};
+                        if (client_id_or_phone === undefined || is_active === undefined) {
+                            toolResult = JSON.stringify({ success: false, message: 'Faltan parámetros: client_id_or_phone e is_active.' });
+                            break;
+                        }
+                        const cleanTarget = String(client_id_or_phone).replace(/\D/g, '');
+                        const upd = await query(
+                            'UPDATE clients SET is_active = $1 WHERE id::TEXT = $2 OR phone = $3 RETURNING id, name, phone, is_active',
+                            [Boolean(is_active), String(client_id_or_phone), cleanTarget]
+                        );
+                        toolResult = upd.rows.length > 0
+                            ? JSON.stringify({ success: true, client: upd.rows[0] })
+                            : JSON.stringify({ success: false, message: 'Cliente no encontrado.' });
+                        break;
+                    }
+                    case 'list_pending_payments': {
+                        const pendRes = await query(
+                            "SELECT id, client_id, client_name, phone, analysis, created_at FROM payment_approvals WHERE status = 'PENDING' ORDER BY created_at DESC LIMIT 10"
+                        );
+                        toolResult = JSON.stringify({ success: true, pending: pendRes.rows });
+                        break;
+                    }
+                    case 'resolve_payment_approval': {
+                        const { approval_id, decision } = parsed.parameters || {};
+                        if (!approval_id || !decision) {
+                            toolResult = JSON.stringify({ success: false, message: 'Faltan parámetros: approval_id y decision (APPROVE/REJECT).' });
+                            break;
+                        }
+                        if (String(decision).toUpperCase() === 'APPROVE') {
+                            const resApp = await approvePaymentById(approval_id);
+                            toolResult = JSON.stringify(resApp);
+                        } else {
+                            const appRes = await query(
+                                "UPDATE payment_approvals SET status = 'REJECTED' WHERE id = $1 RETURNING client_name, phone",
+                                [approval_id]
+                            );
+                            if (appRes.rows.length > 0) {
+                                const rej = appRes.rows[0];
+                                if (rej.phone) {
+                                    await sendMessage(`${rej.phone}@s.whatsapp.net`, `Hola ${rej.client_name}, nuestro equipo revisó tu comprobante pero no pudimos validarlo. Por favor verifica la referencia o envíanos una captura más clara.`);
+                                }
+                                toolResult = JSON.stringify({ success: true, message: `Comprobante ${approval_id} rechazado y cliente notificado.` });
+                            } else {
+                                toolResult = JSON.stringify({ success: false, message: 'Comprobante no encontrado.' });
+                            }
+                        }
+                        break;
+                    }
+                    case 'trigger_billing_notifications': {
+                        const billingRes = await runBillingNotifications();
+                        toolResult = JSON.stringify({ success: true, result: billingRes });
+                        break;
+                    }
+                    case 'pause_bot_for_client': {
+                        const { phone: pPhone, minutes = 120 } = parsed.parameters || {};
+                        if (!pPhone) {
+                            toolResult = JSON.stringify({ success: false, message: 'Falta parámetro: phone.' });
+                            break;
+                        }
+                        const cleanP = pPhone.replace(/\D/g, '');
+                        const mins = Number(minutes) || 0;
+                        if (mins <= 0) {
+                            pausedClients.delete(cleanP);
+                            toolResult = JSON.stringify({ success: true, message: `Bot reactivado para +${cleanP}.` });
+                        } else {
+                            pausedClients.set(cleanP, Date.now() + mins * 60 * 1000);
+                            toolResult = JSON.stringify({ success: true, message: `Bot pausado para +${cleanP} durante ${mins} minutos.` });
+                        }
+                        break;
+                    }
+                    case 'get_client_chat_history': {
+                        const { phone: hPhone, limit = 10 } = parsed.parameters || {};
+                        if (!hPhone) {
+                            toolResult = JSON.stringify({ success: false, message: 'Falta parámetro: phone.' });
+                            break;
+                        }
+                        const cleanH = hPhone.replace(/\D/g, '');
+                        const hRes = await query(
+                            'SELECT sender, message_content, timestamp FROM conversations WHERE session_id = $1 ORDER BY timestamp DESC LIMIT $2',
+                            [cleanH, Math.min(Number(limit) || 10, 30)]
+                        );
+                        toolResult = JSON.stringify({ success: true, messages: hRes.rows.reverse() });
+                        break;
+                    }
+                    case 'save_memory': {
+                        const { key: mKey, content: mContent } = parsed.parameters || {};
+                        if (!mKey || !mContent) {
+                            toolResult = JSON.stringify({ success: false, message: 'Faltan parámetros: key y content.' });
+                            break;
+                        }
+                        await query(
+                            `INSERT INTO eva_memory (memory_key, content, updated_at)
+                             VALUES ($1, $2, CURRENT_TIMESTAMP)
+                             ON CONFLICT (memory_key) DO UPDATE SET content = EXCLUDED.content, updated_at = CURRENT_TIMESTAMP`,
+                            [String(mKey).slice(0, 120), mContent]
+                        );
+                        toolResult = JSON.stringify({ success: true, message: `Memoria '${mKey}' guardada permanentemente.` });
+                        break;
+                    }
+                    case 'delete_memory': {
+                        const { key: dKey } = parsed.parameters || {};
+                        if (!dKey) {
+                            toolResult = JSON.stringify({ success: false, message: 'Falta parámetro: key.' });
+                            break;
+                        }
+                        await query('DELETE FROM eva_memory WHERE memory_key = $1', [dKey]);
+                        toolResult = JSON.stringify({ success: true, message: `Memoria '${dKey}' eliminada.` });
+                        break;
+                    }
+                    case 'schedule_reminder': {
+                        const { message: rMsg, remind_at } = parsed.parameters || {};
+                        if (!rMsg || !remind_at) {
+                            toolResult = JSON.stringify({ success: false, message: 'Faltan parámetros: message y remind_at.' });
+                            break;
+                        }
+                        const ins = await query(
+                            'INSERT INTO eva_reminders (target_jid, message, remind_at) VALUES ($1, $2, $3) RETURNING id, remind_at',
+                            ['584140108030', rMsg, remind_at]
+                        );
+                        toolResult = JSON.stringify({ success: true, reminder: ins.rows[0] });
                         break;
                     }
                     case 'edit_client':

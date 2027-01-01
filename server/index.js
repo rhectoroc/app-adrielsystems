@@ -432,6 +432,23 @@ const initDb = async () => {
                 cost_amount NUMERIC(10, 2) DEFAULT 0,
                 created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
             );
+
+            -- EVA Long-Term Memory & Scheduled Reminders
+            CREATE TABLE IF NOT EXISTS eva_memory (
+                id SERIAL PRIMARY KEY,
+                memory_key VARCHAR(120) UNIQUE NOT NULL,
+                content TEXT NOT NULL,
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS eva_reminders (
+                id SERIAL PRIMARY KEY,
+                target_jid VARCHAR(100) NOT NULL,
+                message TEXT NOT NULL,
+                remind_at TIMESTAMP WITH TIME ZONE NOT NULL,
+                status VARCHAR(20) DEFAULT 'PENDING',
+                created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+            );
         `);
         console.log('Database initialized: Tables ready.');
     } catch (err) {
