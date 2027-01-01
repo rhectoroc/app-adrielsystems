@@ -1690,6 +1690,11 @@ REGLAS DE NEGOCIO:
  * Standard HTTP REST call to DeepSeek or Gemini API
  */
 const callLLM = async (systemPrompt, messages) => {
+    // Filter out empty/null messages from DB history so Gemini & DeepSeek never reject the request
+    const validMessages = (messages || [])
+        .filter(m => typeof m?.content === 'string' && m.content.trim() !== '')
+        .map(m => ({ role: m.role, content: m.content.trim() }));
+
     // If Gemini key exists, default to Gemini (flash) for fast & free/low cost
     if (GEMINI_API_KEY && GEMINI_API_KEY.trim() !== '') {
         try {
@@ -1701,7 +1706,7 @@ const callLLM = async (systemPrompt, messages) => {
                     role: 'user',
                     parts: [{ text: `SYSTEM INSTRUCTIONS:\n${systemPrompt}` }]
                 },
-                ...messages.map(m => ({
+                ...validMessages.map(m => ({
                     role: m.role === 'assistant' ? 'model' : 'user',
                     parts: [{ text: m.content }]
                 }))
@@ -1730,7 +1735,7 @@ const callLLM = async (systemPrompt, messages) => {
             model: model,
             messages: [
                 { role: 'system', content: systemPrompt },
-                ...messages
+                ...validMessages
             ],
             temperature: 0.7
         };
